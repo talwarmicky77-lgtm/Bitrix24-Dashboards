@@ -1,0 +1,266 @@
+WITH UserDepartment AS
+(
+    SELECT CAST(department_id AS BIGINT) AS dept_id
+    FROM bitrix24.user
+    WHERE TRUE
+    {% if url_param('current_user') is not none %}
+        AND id = {{ url_param('current_user') }}
+    {% else %}
+        -- Fallback User ID for Edit Mode / Superset direct context
+        AND id = 16115
+    {% endif %}
+),
+
+DepartmentList AS
+(
+    SELECT id
+    FROM bitrix24.org_structure
+    WHERE id IN (SELECT dept_id FROM UserDepartment)
+
+    UNION
+
+    SELECT l1.id
+    FROM bitrix24.org_structure l1
+    WHERE l1.parent_id IN (SELECT dept_id FROM UserDepartment)
+
+    UNION
+
+    SELECT l2.id
+    FROM bitrix24.org_structure l1
+    JOIN bitrix24.org_structure l2
+        ON l2.parent_id = l1.id
+    WHERE l1.parent_id IN (SELECT dept_id FROM UserDepartment)
+
+    UNION
+
+    SELECT l3.id
+    FROM bitrix24.org_structure l1
+    JOIN bitrix24.org_structure l2
+        ON l2.parent_id = l1.id
+    JOIN bitrix24.org_structure l3
+        ON l3.parent_id = l2.id
+    WHERE l1.parent_id IN (SELECT dept_id FROM UserDepartment)
+),
+
+DepartmentUsers AS
+(
+    SELECT
+        u.id,
+        u.name,
+        CAST(u.department_id AS BIGINT) AS department_id,
+        d.name AS department_name
+    FROM bitrix24.user u
+    INNER JOIN bitrix24.org_structure d
+        ON d.id = CAST(u.department_id AS BIGINT)
+    INNER JOIN DepartmentList dl
+        ON dl.id = CAST(u.department_id AS BIGINT)
+    WHERE u.active = 'Y'
+),
+
+base_data AS (
+    SELECT
+        a.id AS "Deal No",
+        a.stage_name AS "Deal Stage",
+        --- Deal Stage Category column
+        CASE 
+            WHEN a.stage_name IN (
+                'Call Not Connected',
+                'Connected',
+                'slot Booked',
+                'Under Follow Up',
+                'Data Migration Required',
+                'Data Migration Done',
+                'Training 1st session Done',
+                'Training 2nd Session Done',
+                'Training Completed',
+                'Reschedule Session',
+                'Billing Started',
+                'New License Activated',
+                'NATC & Pending By CX Close',
+                'Resolved By IT Team'
+            ) THEN 'Include'
+            ELSE 'Exclude'
+        END AS "Stage Category",
+        a.ASSIGNED_BY AS " Responsible User Name",
+        a.ASSIGNED_BY_ID AS "Reposible User ID",
+        a.category_name AS "category_name",
+        CAST(a.date_create AS DATE) AS "Deal Created",
+        a.DATE_CREATE AS "Deal Created ON",
+        CONCAT(
+            '<a href="https://margbooks.bitrix24.in/crm/deal/details/',
+            CAST(a.id AS VARCHAR),
+            '/" target="_blank">',
+            CAST(a.id AS VARCHAR),
+            '</a>'
+        ) AS "Deal Link",
+        
+        CASE 
+            WHEN a.stage_name = 'Payment Received' THEN 4
+            WHEN a.stage_name = 'New License Activated' THEN 4
+            WHEN a.stage_name = 'Data Migration Done' THEN 16
+            WHEN a.stage_name = 'Training 1st session Done' THEN 24
+            WHEN a.stage_name = 'Training 2nd Session Done' THEN 24
+            WHEN a.stage_name = 'Training Completed' THEN 24
+            WHEN a.stage_name = 'Billing Started' THEN 32
+            ELSE 0
+        END AS "Stage SLA",
+        
+        COALESCE(
+            TRY_CAST(b.UF_CRM_691703BAF40A9 AS DATE), 
+            TRY_CAST(CAST(b.UF_CRM_1755065867 AS TIMESTAMP) AS DATE), 
+            TRY_CAST(b.UF_CRM_1751449251907 AS DATE),
+            NULL
+        ) AS "Common Custom Date",
+        
+        a.title AS "title",
+        b.UF_CRM_1750913840568 AS "License Number",
+        b.UF_CRM_1755065613 AS "Subscribed Total Amount",
+        b.UF_CRM_689B33168DDBF AS "Partner Type",
+        b.UF_CRM_1755065562 AS "Partner Code",
+        
+        -- Disposition status
+        b.UF_CRM_1786690279122 AS "Billing Started Status",
+        b.UF_CRM_1754897468402 AS "Data Migration (Problem Type)",
+        b.UF_CRM_1754913242721 AS "Pending at IT",
+        b.UF_CRM_1762497227891 AS "Refund Reasons",
+        b.UF_CRM_1786620110973 AS "NATC & Close By Customer Status",
+        b.UF_CRM_1786619809905 AS "Training Completed Status",
+        b.UF_CRM_1787127653943 AS "Follow Up Sub Disposition",
+        b.UF_CRM_1754912873740 AS "Over Commitment",
+        
+        
+        ---Feedback Rating & Remarks
+        b.UF_CRM_1788333751 AS "Migration Feedback Rating",
+        b.UF_CRM_1788333962 AS "Migration Feedback Remarks",
+        b.UF_CRM_1788334107 AS "Training Feedback Rating",
+        b.UF_CRM_1788335282 AS "Training Feedback Remarks",
+        b.UF_CRM_1788335514 AS "Billing Started Feedback Rating",
+        b.UF_CRM_1788335574 AS "Billing Started Feedback Remarks",
+        
+        ---User Department wise
+        -- Start & End Timestamps
+        TRY_CAST(b.UF_CRM_1782712897 AS TIMESTAMP) AS start_dt,
+        TRY_CAST(b.UF_CRM_1774068551 AS TIMESTAMP) AS end_dt1, -- Training Completed
+        TRY_CAST(b.UF_CRM_1774068892 AS TIMESTAMP) AS end_dt2, -- Billing Started
+        TRY_CAST(b.UF_CRM_1774436907687 AS TIMESTAMP) AS end_dt3, -- Migration Done
+        
+        TRY_CAST(b.UF_CRM_1782712897 AS TIMESTAMP) AT TIME ZONE 'Asia/Kolkata' AS "New License Received Date And Time (T&M)",
+        DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)) AS "New Lic. Active Date & Time",
+        
+        TRY_CAST(b.UF_CRM_1774068551 AS TIMESTAMP) AS "Auto Training Completed Date",
+        TRY_CAST(b.UF_CRM_1774068892 AS TIMESTAMP) AS "Auto Billing Started Date",
+        b.UF_CRM_1775474245611 AS "Required Data Migration",
+        TRY_CAST(b.UF_CRM_1774436907687 AS TIMESTAMP) AS "Migration Done date & time",
+        CASE 
+            WHEN TRY_CAST(b.UF_CRM_1774436907687 AS TIMESTAMP) IS NULL THEN 'without migration'
+            ELSE 'with migration'
+        END AS "Migration Status",
+        CASE 
+            WHEN TRY_CAST(b.UF_CRM_1774068551 AS TIMESTAMP) IS NULL THEN 'Pending training'
+            ELSE 'complete Training'
+        END AS "Training Status",
+        CASE 
+            WHEN TRY_CAST(b.UF_CRM_1774068892 AS TIMESTAMP) IS NULL THEN 'Pending Billing'
+            ELSE 'complete Billing'
+        END AS "Billing Status"
+        
+    FROM bitrix24.crm_deal a
+    INNER JOIN bitrix24.crm_deal_uf b ON a.id = b.deal_id
+    WHERE 
+        a.category_name IN ('2. Migration/implementation & Training')
+        AND CAST(b.UF_CRM_1755065613 AS VARCHAR) NOT IN ('Rs.1.00', 'Rs.1.18', 'Rs.0.00', 'Rs.1.82')
+        AND CAST(b.UF_CRM_1755065562 AS VARCHAR) NOT IN ('DEAL', 'Deal','MARGBOOKS')
+        AND b.UF_CRM_1750913840568 > 10
+),
+
+calculated_hours AS (
+    SELECT 
+        bd.*,
+        
+        -- 1. Working Hours (Start -> Training Completed Date)
+        CASE 
+            WHEN bd.start_dt IS NULL OR bd.end_dt1 IS NULL THEN NULL
+            WHEN date_diff('day', CAST(bd.start_dt AS DATE), CAST(bd.end_dt1 AS DATE)) = 0 THEN
+                CASE
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0
+                    ELSE GREATEST(0, LEAST(18, hour(bd.end_dt1)) - GREATEST(10, hour(bd.start_dt)))
+                END
+            ELSE
+                (CASE WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, 18 - GREATEST(10, hour(bd.start_dt))) END)
+                + (SELECT COALESCE(SUM(CASE WHEN d <= CAST(bd.start_dt AS DATE) THEN 0 WHEN d >= CAST(bd.end_dt1 AS DATE) THEN 0 WHEN day_of_week(d) = 7 THEN 0 WHEN day_of_week(d) = 6 AND day_of_month(d) BETWEEN 8 AND 14 THEN 0 ELSE 8 END), 0) FROM UNNEST(sequence(date_add('day', 1, CAST(bd.start_dt AS DATE)), GREATEST(date_add('day', 1, CAST(bd.start_dt AS DATE)), date_add('day', -1, CAST(bd.end_dt1 AS DATE))), INTERVAL '1' DAY)) AS t(d))
+                + (CASE WHEN day_of_week(CAST(bd.end_dt1 AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.end_dt1 AS DATE)) = 6 AND day_of_month(CAST(bd.end_dt1 AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, LEAST(18, hour(bd.end_dt1)) - 10) END)
+        END AS Training_working_hours1,
+
+        -- 2. Working Hours (Start -> Billing Started Date)
+        CASE 
+            WHEN bd.start_dt IS NULL OR bd.end_dt2 IS NULL THEN NULL
+            WHEN date_diff('day', CAST(bd.start_dt AS DATE), CAST(bd.end_dt2 AS DATE)) = 0 THEN
+                CASE
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0
+                    ELSE GREATEST(0, LEAST(18, hour(bd.end_dt2)) - GREATEST(10, hour(bd.start_dt)))
+                END
+            ELSE
+                (CASE WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, 18 - GREATEST(10, hour(bd.start_dt))) END)
+                + (SELECT COALESCE(SUM(CASE WHEN d <= CAST(bd.start_dt AS DATE) THEN 0 WHEN d >= CAST(bd.end_dt2 AS DATE) THEN 0 WHEN day_of_week(d) = 7 THEN 0 WHEN day_of_week(d) = 6 AND day_of_month(d) BETWEEN 8 AND 14 THEN 0 ELSE 8 END), 0) FROM UNNEST(sequence(date_add('day', 1, CAST(bd.start_dt AS DATE)), GREATEST(date_add('day', 1, CAST(bd.start_dt AS DATE)), date_add('day', -1, CAST(bd.end_dt2 AS DATE))), INTERVAL '1' DAY)) AS t(d))
+                + (CASE WHEN day_of_week(CAST(bd.end_dt2 AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.end_dt2 AS DATE)) = 6 AND day_of_month(CAST(bd.end_dt2 AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, LEAST(18, hour(bd.end_dt2)) - 10) END)
+        END AS billing_working_hours2,
+
+        -- 3. Working Hours (Start -> Migration Done Date)
+        CASE 
+            WHEN bd.start_dt IS NULL OR bd.end_dt3 IS NULL THEN NULL
+            WHEN date_diff('day', CAST(bd.start_dt AS DATE), CAST(bd.end_dt3 AS DATE)) = 0 THEN
+                CASE
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0
+                    WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0
+                    ELSE GREATEST(0, LEAST(18, hour(bd.end_dt3)) - GREATEST(10, hour(bd.start_dt)))
+                END
+            ELSE
+                (CASE WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.start_dt AS DATE)) = 6 AND day_of_month(CAST(bd.start_dt AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, 18 - GREATEST(10, hour(bd.start_dt))) END)
+                + (SELECT COALESCE(SUM(CASE WHEN d <= CAST(bd.start_dt AS DATE) THEN 0 WHEN d >= CAST(bd.end_dt3 AS DATE) THEN 0 WHEN day_of_week(d) = 7 THEN 0 WHEN day_of_week(d) = 6 AND day_of_month(d) BETWEEN 8 AND 14 THEN 0 ELSE 8 END), 0) FROM UNNEST(sequence(date_add('day', 1, CAST(bd.start_dt AS DATE)), GREATEST(date_add('day', 1, CAST(bd.start_dt AS DATE)), date_add('day', -1, CAST(bd.end_dt3 AS DATE))), INTERVAL '1' DAY)) AS t(d))
+                + (CASE WHEN day_of_week(CAST(bd.end_dt3 AS DATE)) = 7 THEN 0 WHEN day_of_week(CAST(bd.end_dt3 AS DATE)) = 6 AND day_of_month(CAST(bd.end_dt3 AS DATE)) BETWEEN 8 AND 14 THEN 0 ELSE GREATEST(0, LEAST(18, hour(bd.end_dt3)) - 10) END)
+        END AS migration_working_hours3
+
+    FROM base_data bd
+)
+
+SELECT 
+    ch.*,
+    
+    CASE 
+        WHEN ch.Training_working_hours1 IS NULL THEN 'Pending'
+        WHEN ch.Training_working_hours1 > 24 THEN 'Out TAT'
+        ELSE 'In TAT'
+    END AS "Training TAT Status",
+
+    CASE 
+        WHEN ch.billing_working_hours2 IS NULL THEN 'Pending'
+        WHEN ch.billing_working_hours2 > 32 THEN 'Out TAT'
+        ELSE 'In TAT'
+    END AS "Billing TAT Status",
+
+    CASE 
+        WHEN ch.migration_working_hours3 IS NULL THEN 'Pending'
+        WHEN ch.migration_working_hours3 > 16 THEN 'Out TAT'
+        ELSE 'In TAT'
+    END AS "Migration TAT Status",
+
+    CASE 
+        WHEN ch.Training_working_hours1 IS NULL THEN 'Pending'
+        WHEN ch.Training_working_hours1 > 8 THEN 'Out TAT'
+        ELSE 'In TAT'
+    END AS "Training TAT Status2",
+
+    CASE 
+        WHEN ch.billing_working_hours2 IS NULL THEN 'Pending'
+        WHEN ch.billing_working_hours2 > 16 THEN 'Out TAT'
+        ELSE 'In TAT'
+    END AS "Billing TAT Status2",
+
+    du.department_name AS "Department wise"
+
+FROM calculated_hours ch
+-- Restricts records to only team members within the user's department hierarchy
+INNER JOIN DepartmentUsers du
+    ON TRY_CAST(ch."Reposible User ID" AS BIGINT) = du.id;
