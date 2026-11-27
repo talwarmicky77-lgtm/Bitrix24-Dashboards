@@ -1,0 +1,525 @@
+WITH CallSummary AS (
+    SELECT
+        d.id AS deal_id,
+        MIN(tc.call_start_time) AS min_call_time,
+        
+        MAX(tc.call_start_time) AS max_call_time
+    FROM crm_deal d
+    
+    
+    INNER JOIN crm_deal_uf du
+        ON d.id = du.deal_id
+    INNER JOIN crm_contact c
+        ON d.contact_id = c.id
+    LEFT JOIN telephony_call tc
+        ON c.id = tc.crm_entity_id
+        AND tc.call_status_code_id = '200'
+        AND DATE(TRY_CAST(tc.call_start_time AS TIMESTAMP))
+            >= DATE(TRY_CAST(du.UF_CRM_1782712897 AS TIMESTAMP))
+    GROUP BY d.id
+),
+
+
+MissedCallSummary AS (
+    -- First and last outgoing missed calls on/after the New Lic. Active date (UF_CRM_1782712897), one row per deal
+    SELECT
+        d.id AS deal_id,
+        MIN(t.call_start_time) AS first_missed_call_time,
+        MAX(t.call_start_time) AS last_missed_call_time,
+        MAX(t.call_type) AS call_type,
+        MAX(t.call_status_code) AS call_status_code
+    FROM telephony_call t
+    INNER JOIN crm_deal d
+        ON d.contact_id = t.crm_entity_id
+    INNER JOIN crm_deal_uf du
+        ON du.deal_id = d.id
+    WHERE t.call_type = '1'
+      AND t.call_status_code = '[304] Missed'
+      AND DATE(TRY_CAST(t.call_start_time AS TIMESTAMP))
+          >= DATE(TRY_CAST(du.UF_CRM_1782712897 AS TIMESTAMP))
+    GROUP BY d.id
+),
+
+
+BookingSummary AS (
+    -- Pre-aggregate booking activities per deal
+    SELECT 
+        a.owner_id AS deal_id,
+        MAX(a.date_create) AS "Latest Booking Date & Time",
+        MAX(DATE(CAST(a.date_create AS TIMESTAMP))) AS "Latest Booking Date",
+        MAX(a.id) AS "Booking Activity ID",
+        MAX(a.type_name) AS "Booking Type Name",
+        MAX(a.subject) AS "Booking Subject",
+        
+       -- Handled NULL values and status variations cleanly
+       CASE 
+            WHEN LOWER(TRIM(CAST(MAX(a.status_name) AS VARCHAR))) = 'completed' THEN 'Done'
+            WHEN LOWER(TRIM(CAST(MAX(a.status_name) AS VARCHAR))) = 'pending' THEN 'Pending'
+            WHEN LOWER(TRIM(CAST(MAX(a.status_name) AS VARCHAR))) = '' THEN 'Not Created'
+       END AS "Booking Status Name",
+       MAX(a.responsible) AS "Booking Responsible User"
+    FROM crm_activity a
+    WHERE a.PROVIDER_ID = 'CRM_BOOKING'
+      AND a.OWNER_TYPE_ID = '2'
+    GROUP BY a.owner_id
+),
+
+RankedDeals AS (
+    SELECT 
+        CONCAT(
+            '<a href="https://margbooks.bitrix24.in/crm/deal/details/',
+            CAST(a.id AS VARCHAR),
+            '/" target="_blank">',
+            CAST(a.id AS VARCHAR),
+            '</a>'
+        ) AS "Deal Link",
+        
+        CONCAT(
+            '<a href="https://margbooks.bitrix24.in/crm/contact/details/',
+            CAST(c.id AS VARCHAR),
+            '/" target="_blank">',
+            CAST(c.id AS VARCHAR),
+            '</a>'
+        ) AS "Contact Link",
+        
+        a.id AS "Deal No",
+        a.MODIFIED_BY_NAME AS "Modified Name",
+        a.MOVED_BY_NAME AS "Stage Moved By",
+        a.CREATED_BY_NAME AS "Deal Created By",
+        a.ASSIGNED_BY AS " Responsible User Name",
+        a.ASSIGNED_BY_ID AS "Reposible User ID",
+        
+        
+        ----- Disposition Records,
+        b.UF_CRM_1786690279122 AS "Billing Started Status",
+        b.UF_CRM_1754913242721 AS "Pending at IT",
+        b.UF_CRM_1786620110973 AS "NATC & Close By Customer Status",
+        b.UF_CRM_1786619809905 AS "Training Completed Status",
+        b.UF_CRM_1787127653943 AS "Follow Up Sub Disposition",
+        b.UF_CRM_1754912873740 AS "Over Commitment",
+        b.UF_CRM_1786708474761 AS "Training Completed Remarks",
+        b.UF_CRM_1763726816774 AS "Data Migration  Remarks",
+        b.UF_CRM_1754645816786 AS "Data Migration Required",
+        b.UF_CRM_1755066656 AS "Last Sync Date",
+        b.UF_CRM_1758089273056 AS "State",
+        b.UF_CRM_685B859E7527B AS "Business Name",
+        b.UF_CRM_1755065781 AS "Plan Ends On",
+        
+        a.category_name AS "category_name",
+        CAST(a.date_create AS DATE) AS "Deal Created",
+        
+        format_datetime(
+            CAST(
+                DATE(CAST(a.date_create AS DATE)) AS TIMESTAMP
+            ),
+            'MM-yyyy'
+        ) AS "Deal Created Month-Year",
+        
+        c.PHONE AS "Phone No",
+        
+        
+ CONCAT(
+    '<a href="https://margbooks.bitrix24.in/telephony/detail.php?apply_filter=Y&FIND=',
+    substr(regexp_replace(split_part(c.PHONE, ',', 1), '[^0-9]', ''), -10),
+    '" target="_blank" style="color: #007bff; text-decoration: underline;">',
+    c.PHONE,
+    '</a>'
+) AS "Phone_URL",
+        
+        
+        
+        
+        
+        
+        
+        c.EMAIL AS "Email ID",
+        c.id AS "Contact ID",
+        
+        -- Optimized Call Date and Segment
+        r.min_call_time AS "First successful Call Date",
+        r.max_call_time AS "Last Successful Call Date",
+        m.first_missed_call_time AS "First Missed Call Date",
+        m.last_missed_call_time AS "Last Missed Call Date",
+        m.call_type AS "Missed Call Type",
+        m.call_status_code AS "Missed Call Status",
+        
+        -- FIXED: Moved DATE_DIFF calculation here where fields are flat/aggregated
+        DATE_DIFF(
+            'day',
+            DATE(TRY_CAST(b.UF_CRM_1782712897 AS TIMESTAMP)),
+            DATE(TRY_CAST(r.min_call_time AS TIMESTAMP))
+        ) AS "Days counts(active vs first call",
+        
+        
+        
+
+        CASE 
+          WHEN r.max_call_time IS NULL THEN 'No Calls Made'
+          WHEN date_diff('day', DATE(CAST(r.max_call_time AS TIMESTAMP)), CURRENT_DATE) <= 3 
+            THEN 'Call in Last 3 Days'
+          WHEN date_diff('day', DATE(CAST(r.max_call_time AS TIMESTAMP)), CURRENT_DATE) <= 5 
+            THEN 'Last Call 3 Days'
+          WHEN date_diff('day', DATE(CAST(r.max_call_time AS TIMESTAMP)), CURRENT_DATE) <= 7 
+            THEN 'Last Call 5 Days'
+          WHEN date_diff('day', DATE(CAST(r.max_call_time AS TIMESTAMP)), CURRENT_DATE) <= 15 
+            THEN 'Last Call 7 Days'
+          ELSE 'Last Call 15 Days'
+        END AS "Call Segment",
+        
+        a.DATE_CREATE AS "Deal Created ON",
+        a.company_name AS "Company Name",
+        a.company AS "Company",
+        a.contact_id AS "contact_id",
+        a.contact_name AS "contact_name",
+        a.contact AS "contact",
+        a.title AS "title",
+        b.UF_CRM_1750913840568 AS "License Number",
+        CAST(b.UF_CRM_1751449251907 AS DATE) AS "Lic. Activation Date & Time",
+        CASE
+    WHEN DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)) IS NULL
+        THEN 'No Activation Date'
+
+    WHEN date_diff(
+        'day',
+        DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) <= 60
+        THEN '0–60 Days'
+
+    WHEN date_diff(
+        'day',
+        DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) <= 90
+        THEN '61–90 Days'
+
+    ELSE 'Above 90 Days'
+END AS "Licence Activation Age Group",
+        
+     CASE
+    -- Calculate licence age using Licence Created Date
+    WHEN TRY_CAST(b.UF_CRM_1782712897 AS TIMESTAMP) IS NOT NULL
+         AND DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP))
+             >= DATE_ADD('month', -2, CURRENT_DATE)
+         AND DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP))
+             <= CURRENT_DATE
+    THEN 'Imp. & Training'
+
+    -- Renewal Department:
+-- Plan End Date is more than 90 days overdue
+WHEN TRY_CAST(
+         b.UF_CRM_1755065781 AS TIMESTAMP
+     ) IS NOT NULL
+     AND DATE(
+         CAST(b.UF_CRM_1755065781 AS TIMESTAMP)
+     ) < DATE_ADD('day', -90, CURRENT_DATE)
+
+THEN 'Renewal Dep.'
+
+    -- All remaining licences
+    ELSE 'Retention Dep.'
+
+END AS "Department Bucket",   
+        
+        
+        
+        DATE(CAST(b.UF_CRM_1755065867 AS TIMESTAMP)) AS "Subscribed Date",
+        b.UF_CRM_689B33168DDBF AS "Partner Type",
+        b.UF_CRM_698069E65D64C AS "Partner Referral",
+        b.UF_CRM_1755065562 AS "Partner Code",
+        b.UF_CRM_1755066206 AS "Country Name",
+        b.UF_CRM_1789103898 AS "Business Type",
+        b.UF_CRM_1789103843 AS "Business Trade",
+      
+CASE
+    WHEN TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP) IS NULL
+        THEN 'Unknown'
+        
+    
+     
+        
+   
+    -- Captures 0 to 7 days gap AND all future dates as 'Highly Active'
+    WHEN DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)) >= DATE_ADD('day', -7, CURRENT_DATE)
+        THEN 'Highly Active'
+    
+
+    WHEN DATE_DIFF(
+        'day',
+        DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) BETWEEN 8 AND 15
+        THEN 'Sleeping (7d gap)'
+
+    WHEN DATE_DIFF(
+        'day',
+        DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) BETWEEN 16 AND 30
+        THEN 'At-Risk (15d gap)'
+
+    ELSE 'Inactive (30d gap)'
+END AS "Segment",
+
+
+CASE
+    WHEN TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP) IS NULL
+        THEN 'Unknown'
+
+    WHEN DATE_DIFF(
+        'day',
+        DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) <= 3
+        THEN 'Billing 0-3 Days'
+
+    ELSE 'No billing 3+ Days'
+END AS "No billing Segment",
+
+        
+        CASE 
+          WHEN b.UF_CRM_1755065942 IS NULL 
+            OR date_diff('day', DATE(CAST(b.UF_CRM_1755065942 AS TIMESTAMP)), CURRENT_DATE) IS NULL 
+            THEN 'Unknown'
+          WHEN date_diff('day', DATE(CAST(b.UF_CRM_1755065942 AS TIMESTAMP)), CURRENT_DATE) <= 7 
+            THEN 'Active'
+          WHEN date_diff('day', DATE(CAST(b.UF_CRM_1755065942 AS TIMESTAMP)), CURRENT_DATE) <= 15 
+            THEN 'No Billing in 7 D'
+          WHEN date_diff('day', DATE(CAST(b.UF_CRM_1755065942 AS TIMESTAMP)), CURRENT_DATE) <= 30 
+            THEN 'No Billing in 15 D'
+          ELSE 'No Billing in 30 D'
+        END AS "Segment 2",
+        
+        DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)) AS "New Lic. Active Date & Time",
+        format_datetime(
+            CAST(
+                DATE(CAST(b.UF_CRM_1782712897 AS TIMESTAMP)) AS TIMESTAMP
+            ),
+            'MM-yyyy'
+        ) AS "Lic. Active Month-Year",
+        
+         
+
+
+         DATE_DIFF(
+    'day',
+    DATE(TRY_CAST(b.UF_CRM_1782712897 AS TIMESTAMP)),
+    DATE(TRY_CAST(b.UF_CRM_1774068892 AS TIMESTAMP))
+) AS "Days counts(active vs Billing Start",
+
+        CASE 
+            WHEN b.UF_CRM_1755065562 IS NULL OR TRIM(CAST(b.UF_CRM_1755065562 AS VARCHAR)) = '' THEN 'Direct'
+            WHEN UPPER(CAST(b.UF_CRM_1755065562 AS VARCHAR)) IN ('MARGBOOKS', 'DEAL') THEN 'Demo Account'
+            WHEN regexp_like(CAST(b.UF_CRM_1755065562 AS VARCHAR), '^[0-9]+$') THEN 'Team'
+            ELSE 
+                CASE 
+                    WHEN b.UF_CRM_1755066206 IS NULL OR LOWER(TRIM(CAST(b.UF_CRM_1755066206 AS VARCHAR))) = 'india' THEN 'Partner'
+                    ELSE 'Partner (International)'
+                END
+        END AS "Partner category",
+        b.UF_CRM_691703BAF40A9 AS "Partner Name",
+        b.UF_CRM_1755065631 AS "Subscribed Tenure Plan",
+        b.UF_CRM_1755065655 || ' - ' || CAST(b.UF_CRM_1755065631 AS VARCHAR) AS "Subscribed Plan & Tenure",
+        b.UF_CRM_1755065613 AS "Subscribed Total Amount",
+
+        TRY(
+            CAST(
+                REGEXP_REPLACE(
+                    REPLACE(CAST(b.UF_CRM_1755065613 AS VARCHAR), 'Rs.', ''), 
+                    '[^0-9.]', ''                            
+                ) 
+            AS DECIMAL(18, 2))
+        ) AS "price_numeric",
+
+        b.UF_CRM_1755065655 AS "Subscribed Plan Name",
+        
+        a.stage_name AS "Deal Stage",
+        
+        
+         --- Deal Stage Category coloumn
+        CASE 
+            WHEN a.stage_name IN (
+                'Call Not Connected',
+                'Connected',
+                'slot Booked',
+                'Under Follow Up',
+                'Data Migration Required',
+                'Data Migration Done',
+                'Training 1st session Done',
+                'Training 2nd Session Done',
+                'Training Completed',
+                'Reschedule Session',
+                'Billing Started',
+                'New License Activated',
+                'NATC & Pending By CX Close',
+                'Resolved By IT Team'
+            ) THEN 'Include'
+            ELSE 'Exclude'
+        END AS "Stage Category",
+        a.created_by_name AS "Deal Create by name",
+        a.assigned_by_name AS "Assigned by name",
+        b.UF_CRM_1755066400 AS "Total No Sale",
+
+        CASE
+            WHEN b.UF_CRM_1755066400 IS NULL
+                 OR TRIM(CAST(b.UF_CRM_1755066400 AS VARCHAR)) = ''
+                 OR TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) = 0
+            THEN 'Not Created Bill'
+
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 1 AND 50
+            THEN 'Less Then 50'
+
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 51 AND 100
+            THEN '51 to 100 Bills'
+
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 101 AND 150
+            THEN '101 to 150 Bills'
+            
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 151 AND 200
+            THEN '151 to 200 Bills'
+            
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 201 AND 250
+            THEN '201 to 250 Bills'
+            
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) BETWEEN 251 AND 300
+            THEN '251 to 300 Bills' 
+            
+            WHEN TRY_CAST(b.UF_CRM_1755066400 AS INTEGER) > 301
+            THEN 'Above 301 Bills'
+
+            ELSE 'Not Created Bill'
+        END AS "Billing Status",
+
+        b.UF_CRM_1755066421 AS "Total No Purchase",
+        CASE
+          WHEN TRY_CAST(b.UF_CRM_1755066421 AS INTEGER) = 0 THEN 'Not Create Purchase'
+          WHEN TRY_CAST(b.UF_CRM_1755066421 AS INTEGER) BETWEEN 1 AND 10 THEN '1 to 10 Purchase Created'
+          WHEN TRY_CAST(b.UF_CRM_1755066421 AS INTEGER) BETWEEN 11 AND 20 THEN '11 to 20 Purchase Created'
+          WHEN TRY_CAST(b.UF_CRM_1755066421 AS INTEGER) BETWEEN 21 AND 50 THEN '21 to 50 Purchase Created'
+          WHEN TRY_CAST(b.UF_CRM_1755066421 AS INTEGER) > 50 THEN 'Above 50 Purchase Created'
+          ELSE 'No Data'
+        END AS "Purchase Status",
+        b.UF_CRM_1755066435 AS "Total No Payment",
+        b.UF_CRM_1755066456 AS "Total No Receipt",
+        b.UF_CRM_1755065914 AS "Last Login Date",
+        b.UF_CRM_1755065942 AS "Last Transaction Date",
+        b.UF_CRM_685B859E036C9 AS "Sub Disposition",
+        b.UF_CRM_1771570568406 AS "(Disposition) Remarks",
+        b.UF_CRM_1762497227891 AS "Refund Reasons",
+        b.UF_CRM_1771573208832 AS "Remark For Refund",
+        b.UF_CRM_1766133096039 AS "Implementation Comment",
+        b.UF_CRM_1763726866112 AS "Implementation Remarks",
+        b.UF_CRM_1767871986591 AS "Remarks ( Imp. & Training )",
+        b.UF_CRM_1754897468402 AS "Data Migration ( Problem Type )",
+        b.UF_CRM_1763726816774 AS "Data Migration Remarks",
+        b.UF_CRM_1750926875564 AS "Implementation & Training Sub Problems",
+        b.UF_CRM_1763726886947 AS "Training Remarks",
+        b.UF_CRM_1763726953960 AS "Implementation Status",
+        b.UF_CRM_1786695735578 AS "Billing Start Remarks",
+        b.UF_CRM_1763726968211 AS "Training Status",
+        
+        
+        ----- Billing status base fileds 
+
+          CASE 
+        WHEN DATE_DIFF(
+        'day',
+        DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) <= 3 
+             AND a.stage_name IN ('BILLING_STARTED', 'TRAINING_COMPLETED') 
+             THEN 'Billing 0-3 days'
+       WHEN DATE_DIFF(
+        'day',
+        DATE(TRY_CAST(b.UF_CRM_1755065942 AS TIMESTAMP)),
+        CURRENT_DATE
+    ) > 3 
+             AND a.stage_name IN ('BILLING_STARTED', 'TRAINING_COMPLETED') 
+             THEN 'No billing 3+days'
+        ELSE 'Other / Not Applicable'
+    END AS "Billing tracking status",
+        
+        
+        
+          -- Start & End Timestamps
+       
+        TRY_CAST(b.UF_CRM_1774068551 AS TIMESTAMP) AS "Training Completed", -- Training Completed
+        TRY_CAST(b.UF_CRM_1774068892 AS TIMESTAMP) AS "Billing Started", -- Billing Started
+        TRY_CAST(b.UF_CRM_1774436907687 AS TIMESTAMP) AS "Migration Done", -- Migration Done
+        
+        
+       
+
+
+        COALESCE(
+            TRY_CAST(b.UF_CRM_691703BAF40A9 AS DATE), 
+            TRY_CAST(CAST(b.UF_CRM_1755065867 AS TIMESTAMP) AS DATE), 
+            TRY_CAST(b.UF_CRM_1751449251907 AS DATE),
+            Null
+        ) AS "Common Custom Date",
+        
+        format_datetime(
+            CAST(
+                COALESCE(
+                    TRY_CAST(b.UF_CRM_691703BAF40A9 AS DATE),
+                    TRY_CAST(CAST(b.UF_CRM_1755065867 AS TIMESTAMP) AS DATE),
+                    TRY_CAST(b.UF_CRM_1751449251907 AS DATE)
+                ) AS TIMESTAMP
+            ),
+            'MM-yyyy'
+        ) AS "Lic. Sub Month-Year",
+        
+        CASE 
+            WHEN a.stage_name = 'Billing Started' THEN 'Billing Complete'
+            WHEN a.stage_name = 'Training Completed' THEN 'Training Complete'
+            ELSE 'Training Pending'
+        END AS "Sub Deal Stage",
+        
+        ROW_NUMBER() OVER(
+            PARTITION BY b.UF_CRM_1750913840568 
+            ORDER BY 
+                CASE 
+                    WHEN a.category_name = 'New Automation Alert' THEN 1
+                    WHEN a.category_name = '5. Renewals' THEN 2
+                    WHEN a.category_name = '2. Migration/implementation & Training' THEN 3
+                    WHEN a.category_name = '1. Accounts Team' THEN 4
+                    ELSE 5 
+                END ASC,
+                a.date_create DESC
+        ) AS rank_priority,
+        
+        DATE(CAST(b.UF_CRM_1755065763 AS TIMESTAMP)) AS "Plan Start NO",
+
+        -- SECOND DATASET FIELDS (crm_activity)
+        act."Booking Activity ID",
+        act."Booking Type Name",
+        act."Booking Subject",
+        act."Booking Status Name",
+        act."Booking Responsible User",
+        act."Latest Booking Date & Time",
+        act."Latest Booking Date"
+
+    FROM crm_deal a
+    INNER JOIN crm_deal_uf b ON a.id = b.deal_id
+    INNER JOIN crm_contact c ON a.contact_id = c.id
+    
+    -- Join 1: Latest successful call (existing logic preserved)
+    LEFT JOIN CallSummary r
+    ON a.id = r.deal_id
+        
+
+    -- Join 2: First and last missed outgoing calls on/after New Lic. Active date (one row per deal)
+    LEFT JOIN MissedCallSummary m
+    ON a.id = m.deal_id
+    
+    -- Subquery Join 3: CRM Booking Activities
+    LEFT JOIN BookingSummary act ON a.id = act.deal_id
+
+    WHERE  
+        a.category_name IN ('1. Accounts Team', '2. Migration/implementation & Training')
+        AND CAST(b.UF_CRM_1755065613 AS VARCHAR) NOT IN ('Rs.1.00', 'Rs.1.18', 'Rs.0.00', 'Rs.1.82')
+        AND CAST(b.UF_CRM_1755065562 AS VARCHAR) NOT IN ('DEAL', 'Deal','MARGBOOKS')
+        AND b.UF_CRM_1750913840568 > 10
+)
+SELECT * FROM RankedDeals 
+WHERE rank_priority = 1;
